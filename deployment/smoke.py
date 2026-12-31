@@ -36,10 +36,12 @@ class Fixture(BaseHTTPRequestHandler):
             body = f"""<rss version="2.0"><channel><title>Fixture</title><item><title>Fixture.S02E11</title><guid>{HASH}</guid><link>{MAGNET}</link><category>TV</category><enclosure length="12345678" url="{MAGNET}"/><pubDate>Wed, 30 Dec 2026 12:00:00 +0000</pubDate></item></channel></rss>"""
         elif path.path == "/search/index":
             body = """<html><body><div class="topic-item"><span class="badge">한국드라마</span><div><a class="item-link" title="Fixture S02E11" href="/detail">Fixture S02E11</a></div><div>1 GB</div><div>26.12.30</div></div></body></html>"""
+        elif path.path.startswith("/search-"):
+            body = f'<html><body><article class="resource-card"><a href="/hash/{HASH}"><span>【Video】</span>Ubuntu 24.04 ISO</a><div class="meta"><span>Added：2026-12-30</span><span>Size：1 GB</span></div></article></body></html>'
         elif path.path == "/detail":
             body = f'<html><body><a href="{MAGNET}">Magnet</a></body></html>'
         self.send_response(200)
-        self.send_header("Content-Type", "text/html" if path.path in ("/search/index", "/detail") else "application/xml")
+        self.send_header("Content-Type", "text/html" if (path.path in ("/search/index", "/detail") or path.path.startswith("/search-")) else "application/xml")
         self.end_headers()
         self.wfile.write(body.encode())
 
@@ -105,10 +107,16 @@ def main():
                 else:
                     raise RuntimeError("Prowlarr did not start")
                 print("Prowlarr runtime", status["version"], flush=True)
+                explicit_low=[]
+                for definition in (directory/"Definitions").glob("*.yml"):
+                    match=re.search(r"(?m)^requestDelay:\s*([0-9.]+)",definition.read_text())
+                    if match and float(match[1])<2:
+                        explicit_low.append((definition.stem,match[1]))
+                print("Official definitions with explicit sub-2s delay:",sorted(explicit_low),flush=True)
                 schema = {x["definitionName"]: x for x in req(base, "/api/v1/indexer/schema") if x.get("definitionName")}
                 names = ["bt4g-time", "bt4g-size", "bt4g-stock", "personal-stremthru", "personal-torrentzota"]
                 assert set(names+["52bt"]) <= schema.keys(), set(names)-schema.keys()
-                ids = {name: add(base, schema, name, url) for name in names}
+                ids = {name: add(base, schema, name, url) for name in names + ["52bt"]}
                 def lookup(i, query, t="search", extra=None):
                     return req(base, f"/{i}/api?" + urllib.parse.urlencode({"t":t,"q":query,**(extra or {})}), xml=True)
                 def entries(feed):
@@ -151,6 +159,16 @@ def main():
                     raise AssertionError("Expected magnet redirect")
                 except urllib.error.HTTPError as e:
                     assert e.code in (301,302,307,308) and e.headers.get("Location")==MAGNET,(e.code,e.headers.get("Location"))
+                started=time.monotonic()
+                with cf.ThreadPoolExecutor(max_workers=2) as pool:
+                    feeds=list(pool.map(lambda n: lookup(ids["52bt"], f"ubuntu52-{n}"), range(2)))
+                elapsed=time.monotonic()-started
+                assert all(entries(f) for f in feeds)
+                assert all(entries(f)[0].findtext("link").startswith("magnet:") for f in feeds)
+                with lock:
+                    stamps=[t for t,p,q in requests_seen if p.startswith("/search-ubuntu52")]
+                assert len(stamps)>=2 and max(stamps)-min(stamps)<2.0, stamps
+                print(f"Official 52BT definition, two parallel searches with zero local delay: {elapsed:.3f}s",flush=True)
                 print("Custom definitions, default delay, direct public magnet, IMDb and HTML download: OK", flush=True)
             except BaseException:
                 print(log.read_text()[-3500:], file=sys.stderr)

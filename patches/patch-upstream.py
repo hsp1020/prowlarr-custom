@@ -14,6 +14,18 @@ def replace(path, old, new):
 replace("src/NzbDrone.Core/Indexers/Definitions/Cardigann/Cardigann.cs",
         "definition.RequestDelay.HasValue && definition.RequestDelay.Value > base.RateLimit.TotalSeconds",
         "definition.RequestDelay.HasValue && definition.RequestDelay.Value >= 0 && double.IsFinite(definition.RequestDelay.Value)")
+# The user's existing 52BT setting is explicitly zero; retain the official
+# definition/update path and override its local request interval only.
+replace("src/NzbDrone.Core/Indexers/Definitions/Cardigann/Cardigann.cs",
+        "var definition = _definitionService.GetCachedDefinition(Settings.DefinitionFile);\n\n                if (definition.RequestDelay.HasValue",
+        """var definition = _definitionService.GetCachedDefinition(Settings.DefinitionFile);
+
+                if (string.Equals(Settings.DefinitionFile, "52bt", StringComparison.OrdinalIgnoreCase))
+                {
+                    return TimeSpan.Zero;
+                }
+
+                if (definition.RequestDelay.HasValue""")
 # Keep already-available public magnet links as-is. Do not alter private or
 # semi-private links, protected HTTP downloads, or provider-side limits.
 replace("src/Prowlarr.Api.V1/Indexers/NewznabController.cs",
