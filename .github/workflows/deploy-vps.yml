@@ -1,0 +1,57 @@
+name: Deploy verified Prowlarr to VPS
+on:
+  workflow_run:
+    workflows: ['Build verified Prowlarr ARM64']
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  actions: read
+  contents: read
+concurrency:
+  group: prowlarr-vps-deploy
+  cancel-in-progress: false
+jobs:
+  deploy:
+    if: github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_branch == 'main')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check whether verified image was actually published
+        id: published
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            echo 'deploy=true' >> "$GITHUB_OUTPUT"
+          else
+            [[ "$RUN_ID" =~ ^[0-9]+$ ]]
+            if gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/jobs" --jq '.jobs[].steps[] | select(.name == "Publish verified image and immutable release") | .conclusion' | grep -qx success; then
+              echo 'deploy=true' >> "$GITHUB_OUTPUT"
+            else
+              echo 'deploy=false' >> "$GITHUB_OUTPUT"
+            fi
+          fi
+      - if: steps.published.outputs.deploy == 'true'
+        name: Run restricted VPS deployment
+        env:
+          VPS_HOST: ${{ secrets.PROWLARR_VPS_HOST }}
+          VPS_USER: ${{ secrets.PROWLARR_VPS_USER }}
+          VPS_KEY: ${{ secrets.PROWLARR_VPS_DEPLOY_KEY }}
+          VPS_KNOWN_HOSTS: ${{ secrets.PROWLARR_VPS_KNOWN_HOSTS }}
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          if [[ -z "$VPS_HOST" || -z "$VPS_USER" || -z "$VPS_KEY" || -z "$VPS_KNOWN_HOSTS" ]]; then
+            echo "VPS deploy key not configured; scheduled VPS updater remains active."
+            exit 0
+          fi
+          umask 077
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          printf '%s\n' "$VPS_KEY" > "$tmp/key"
+          printf '%s\n' "$VPS_KNOWN_HOSTS" > "$tmp/known_hosts"
+          ssh -T -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -o UserKnownHostsFile="$tmp/known_hosts" -i "$tmp/key" -- "$VPS_USER@$VPS_HOST" deploy
