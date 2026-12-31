@@ -15,17 +15,20 @@ Prowlarr process against synthetic HTTP fixtures and checks the ARM64 image
 before publishing. Exact patched source is distributed with each release
 under the upstream GPL-3.0 license.
 
-The VPS installer keeps management on localhost; the addon uses the internal
-Docker network. Custom definitions remain separate from the official daily
+The VPS installer publishes TCP port 9696 on every IPv4 address and defaults
+to Prowlarr's External authentication mode at the owner's explicit request.
+WARNING: without upstream authentication, the entire management interface and
+its credentials are accessible to every reachable client. The addon still
+uses the internal Docker network. Custom definitions remain separate from the official daily
 definition updates. Runtime credentials and data are never committed.
 
 ## VPS operation
 
 Run `sudo /bin/bash /home/ubuntu/prowlarr-custom/deployment/install.sh` from
 the checked-out repository only once the matching verified release exists.
-The installer keeps funds, API keys and passwords on the VPS (the locally
-generated administrator password resides in the protected configuration
-directory). It verifies all five indexers and the existing Tor connection
+The installer keeps runtime configuration on the VPS, not in Git. It verifies
+all five indexer registrations, live searches (except temporary 52BT 403/429)
+and the existing Tor connection
 before enabling the 30-minute check. Jackett is intentionally not stopped.
 The Torrentzota watcher accepts only a valid HTTPS Torrentzota host, tests the
 new settings, and restores the previous settings if replacement fails.

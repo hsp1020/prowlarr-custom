@@ -71,7 +71,7 @@ def refreshed_52bt_base(row):
 
 def setup():
     host = call("/api/v1/config/host")
-    if not host.get("username"):
+    if str(host.get("authenticationMethod","")).lower() not in ("external","3") and not host.get("username"):
         password_path = ROOT / "admin-password"
         if not password_path.exists():
             fd = os.open(password_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)

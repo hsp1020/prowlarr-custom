@@ -43,7 +43,9 @@ PY
 fi
 [[ "$(docker image inspect "$image" --format '{{.Architecture}}')" == arm64 ]]
 current="$(docker inspect prowlarr -f '{{.Config.Image}}' 2>/dev/null || true)"
-if [[ "$current" == "$image" && "$(cat "$ROOT/definitions-sha" 2>/dev/null || true)" == "$definitions_hash" ]] && [[ "$(docker inspect prowlarr -f '{{.State.Running}}')" == true ]]; then
+current_bind="$(docker inspect prowlarr -f '{{with index .HostConfig.PortBindings "9696/tcp"}}{{(index . 0).HostIp}}{{end}}' 2>/dev/null || true)"
+public_bind=0.0.0.0
+if [[ "$current_bind" == "$public_bind" && "$current" == "$image" && "$(cat "$ROOT/definitions-sha" 2>/dev/null || true)" == "$definitions_hash" ]] && [[ "$(docker inspect prowlarr -f '{{.State.Running}}')" == true ]]; then
   python3 deployment/configure.py
   exit 0
 fi
@@ -93,14 +95,27 @@ if [[ ! -f "$CONFIG/config.xml" ]]; then
   python3 - "$CONFIG/config.xml" <<'PY'
 import secrets,sys,xml.etree.ElementTree as ET
 root=ET.Element("Config")
-for k,v in {"BindAddress":"*","Port":"9696","ApiKey":secrets.token_hex(16),"AuthenticationMethod":"Forms","AuthenticationRequired":"Enabled","LaunchBrowser":"False","LogLevel":"info","UpdateMechanism":"Docker"}.items():
+for k,v in {"BindAddress":"*","Port":"9696","ApiKey":secrets.token_hex(16),"AuthenticationMethod":"External","AuthenticationRequired":"Enabled","LaunchBrowser":"False","LogLevel":"info","UpdateMechanism":"Docker"}.items():
     ET.SubElement(root,k).text=v
 ET.ElementTree(root).write(sys.argv[1],encoding="utf-8")
+PY
+elif [[ "$current_bind" != "$public_bind" ]]; then
+  # Explicit opt-in to public unauthenticated UI by the installation owner.
+  # This migration runs only when changing the published binding; preserve
+  # subsequent administrator changes across routine upgrades.
+  python3 - "$CONFIG/config.xml" <<'PY'
+import sys,xml.etree.ElementTree as ET
+path=sys.argv[1]; tree=ET.parse(path); root=tree.getroot()
+for tag,value in {"AuthenticationMethod":"External","AuthenticationRequired":"Enabled"}.items():
+    node=root.find(tag)
+    if node is None: node=ET.SubElement(root,tag)
+    node.text=value
+tree.write(path,encoding="utf-8")
 PY
 fi
 chown -R 1001:1001 "$CONFIG"
 chmod 600 "$CONFIG/config.xml"
-docker run -d --name prowlarr --restart unless-stopped --network traefik_default -p 127.0.0.1:9696:9696 \
+docker run -d --name prowlarr --restart unless-stopped --network traefik_default -p "$public_bind:9696:9696" \
   -e TZ=Asia/Seoul -v "$CONFIG:/config" "$image" >/dev/null
 docker network connect bridge prowlarr
 # The existing Tor listener is bound to the default bridge gateway.
