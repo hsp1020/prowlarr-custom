@@ -254,8 +254,35 @@ def verify(live=False):
                 print("Torrentzota: magnet redirect OK",flush=True)
     return status
 
+def recover_legacy_bt4g_incident():
+    """One-time recovery of the two known pre-patch false long cooldowns.
+
+    Use the native indexer test, which records success only if the provider
+    responds normally. Do not clear status when the test fails.
+    """
+    marker=ROOT / "recovery-20261231-bt4g-attempted"
+    if marker.exists():
+        return
+    rows=call("/api/v1/indexer")
+    statuses=call("/api/v1/indexerstatus")
+    incident={x.get("indexerId") for x in statuses
+              if str(x.get("initialFailure","")).startswith("2026-12-31T06:34:59")
+              and str(x.get("disabledTill","")).startswith("2027-01-01T06:34:59")}
+    targets=[x for x in rows if x.get("id") in incident and x.get("enable")
+             and x.get("definitionName") in ("bt4g-time","bt4g-size")]
+    marker.touch(mode=0o600,exist_ok=False)
+    for row in targets:
+        try:
+            call("/api/v1/indexer/test","POST",row,timeout=30)
+            print("Recovery test succeeded:",row["definitionName"],flush=True)
+        except (OSError,RuntimeError,ValueError):
+            print("Recovery test unavailable:",row["definitionName"],"; no further retry",flush=True)
+
 if __name__=="__main__":
     wait()
+    if "--recover-bt4g-incident" in sys.argv:
+        recover_legacy_bt4g_incident()
+        sys.exit(0)
     if "--setup" in sys.argv:
         setup()
     verify("--live" in sys.argv)

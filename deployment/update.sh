@@ -124,6 +124,8 @@ if [[ "$first" == true ]]; then
   python3 deployment/configure.py --setup --live
 else
   python3 deployment/configure.py
+  # One-time non-gating recovery for the known pre-patch BT4G incident.
+  python3 deployment/configure.py --recover-bt4g-incident || echo "BT4G recovery check unavailable; normal deployment retained"
 fi
 printf '%s\n' "$definitions_hash" > "$ROOT/definitions-sha"
 trap - ERR
