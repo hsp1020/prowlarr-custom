@@ -12,6 +12,11 @@ KEY = ET.parse(ROOT / "config/config.xml").findtext("ApiKey")
 EXPECTED = {"bt4g-time":"BT4G-Time", "bt4g-size":"BT4G-Size",
             "52bt":"52BT", "personal-torrentzota":"Torrentzota", "personal-stremthru":"Stremthru"}
 
+class ApiHTTPError(RuntimeError):
+    def __init__(self, method, path, status):
+        self.status = status
+        super().__init__(f"{method} {path.split('?')[0]}: HTTP {status}")
+
 def call(path, method="GET", data=None, xml=False, timeout=35):
     url = BASE + path
     request = urllib.request.Request(url, method=method, data=json.dumps(data).encode() if data is not None else None,
@@ -21,7 +26,7 @@ def call(path, method="GET", data=None, xml=False, timeout=35):
             raw = response.read()
     except urllib.error.HTTPError as e:
         # API error messages may contain credentials or protected download links.
-        raise RuntimeError(f"{method} {path.split('?')[0]}: HTTP {e.code}") from None
+        raise ApiHTTPError(method, path, e.code) from None
     return ET.fromstring(raw) if xml else json.loads(raw) if raw else None
 
 def wait():
@@ -183,7 +188,15 @@ def verify(live=False):
             row=by_name[key]
             params=queries[key]
             start=time.monotonic()
-            feed=call(f"/{row['id']}/api?"+urllib.parse.urlencode(params),xml=True,timeout=25)
+            try:
+                feed=call(f"/{row['id']}/api?"+urllib.parse.urlencode(params),xml=True,timeout=25)
+            except ApiHTTPError as exc:
+                # The user accepts temporary 52BT unavailability during deployment.
+                # Do not retry, change routes, or query the old instance in this case.
+                if key=="52bt" and exc.status in (403,429):
+                    print(f"LIVE {key}: unavailable (HTTP {exc.status}); deployment permitted, not verified",flush=True)
+                    return key,None
+                raise
             assert feed.tag=="rss",key
             results=feed.findall(".//item")
             assert all(x.findtext("title") is not None for x in results),key
@@ -193,10 +206,14 @@ def verify(live=False):
         with cf.ThreadPoolExecutor(max_workers=3) as pool:
             outcomes=dict(pool.map(search,EXPECTED))
         # A successful XML response with no rows is an incomplete live check.
-        if not all(outcomes.values()):
-            raise RuntimeError("Empty live probes: "+", ".join(k for k,v in outcomes.items() if not v))
+        empty=[k for k,v in outcomes.items() if v is not None and not v]
+        if empty:
+            raise RuntimeError("Empty live probes: "+", ".join(empty))
         if old_key:
             for key,idx in old_ids.items():
+                if outcomes[key] is None:
+                    print("Jackett baseline skipped: "+key+" (upstream unavailable)",flush=True)
+                    continue
                 params={**queries[key],"apikey":old_key}
                 url="http://127.0.0.1:9117/api/v2.0/indexers/"+idx+"/results/torznab/api?"+urllib.parse.urlencode(params)
                 start=time.monotonic()
