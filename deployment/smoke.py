@@ -1,0 +1,164 @@
+#!/usr/bin/env python3
+"""Run against synthetic local Torznab/HTML fixtures, not real downloads."""
+import concurrent.futures as cf
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import xml.etree.ElementTree as ET
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+HERE = Path(__file__).resolve().parent
+KEY = "0123456789abcdef0123456789abcdef"
+HASH = "1234567890abcdef1234567890abcdef12345678"
+MAGNET = f"magnet:?xt=urn:btih:{HASH}"
+requests_seen = []
+lock = threading.Lock()
+
+class Fixture(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+    def do_GET(self):
+        path = urllib.parse.urlsplit(self.path)
+        query = urllib.parse.parse_qs(path.query)
+        with lock:
+            requests_seen.append((time.monotonic(), path.path, query))
+        body = f"""<rss version="2.0"><channel><title>Fixture</title><item><title>Ubuntu 24.04 ISO</title><guid>http://127.0.0.1:{self.server.server_port}/detail</guid><link>{MAGNET}</link><description><![CDATA[<br>1 GB<br>]]></description><pubDate>Wed, 30 Dec 2026 12:00:00 +0000</pubDate></item></channel></rss>"""
+        if path.path == "/v0/torznab/api":
+            body = f"""<rss version="2.0"><channel><title>Fixture</title><item><title>Fixture.S02E11</title><guid>{HASH}</guid><link>{MAGNET}</link><category>TV</category><enclosure length="12345678" url="{MAGNET}"/><pubDate>Wed, 30 Dec 2026 12:00:00 +0000</pubDate></item></channel></rss>"""
+        elif path.path == "/search/index":
+            body = """<html><body><div class="topic-item"><span class="badge">한국드라마</span><div><a class="item-link" title="Fixture S02E11" href="/detail">Fixture S02E11</a></div><div>1 GB</div><div>26.12.30</div></div></body></html>"""
+        elif path.path == "/detail":
+            body = f'<html><body><a href="{MAGNET}">Magnet</a></body></html>'
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html" if path.path in ("/search/index", "/detail") else "application/xml")
+        self.end_headers()
+        self.wfile.write(body.encode())
+
+def req(base, path, method="GET", data=None, xml=False):
+    r = urllib.request.Request(base + path, data=json.dumps(data).encode() if data is not None else None,
+                               method=method, headers={"X-Api-Key": KEY, "Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(r, timeout=30) as response:
+            body = response.read()
+    except urllib.error.HTTPError as e:
+        raise RuntimeError(f"{method} {path.split('?')[0]}: {e.code}: {e.read().decode()[:300]}") from None
+    return ET.fromstring(body) if xml else json.loads(body) if body else None
+
+def set_field(item, name, value):
+    field = next(f for f in item["fields"] if f["name"] == name)
+    field["value"] = value
+
+def add(base, schema, definition, url):
+    row = json.loads(json.dumps(schema[definition]))
+    row.update(name=definition, enable=False, appProfileId=1, priority=25, redirect=False)
+    set_field(row, "baseUrl", url)
+    set_field(row, "torrentBaseSettings.preferMagnetUrl", True)
+    saved = req(base, "/api/v1/indexer", "POST", row)
+    row["id"] = saved["id"]
+    row["enable"] = True
+    req(base, f"/api/v1/indexer/{row['id']}?forceSave=true", "PUT", row)
+    return row["id"]
+
+def main():
+    binary = Path(sys.argv[1]).resolve()
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Fixture)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    url = f"http://127.0.0.1:{server.server_port}/"
+    with tempfile.TemporaryDirectory() as tmp:
+        directory = Path(tmp)
+        definitions = directory / "Definitions/Custom"
+        definitions.mkdir(parents=True)
+        for path in (HERE.parent / "definitions").glob("*.yml"):
+            s = path.read_text()
+            text = re.sub(r"(?m)^(links:\s*\n\s*- )https?://[^\s]+", lambda m: m[1] + url, s, count=1)
+            (definitions / path.name).write_text(text)
+        # Leave an otherwise identical fixture at the stock default.
+        stock = (definitions / "bt4g-time.yml").read_text().replace("bt4g-time", "bt4g-stock").replace("BT4G-Time", "BT4G-Stock").replace("requestDelay: 0\n", "")
+        (definitions / "bt4g-stock.yml").write_text(stock)
+        import socket
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            port = sock.getsockname()[1]
+        base = f"http://127.0.0.1:{port}"
+        (directory / "config.xml").write_text(f"<Config><BindAddress>127.0.0.1</BindAddress><Port>{port}</Port><ApiKey>{KEY}</ApiKey><AuthenticationMethod>Forms</AuthenticationMethod><AuthenticationRequired>Enabled</AuthenticationRequired><LaunchBrowser>False</LaunchBrowser><LogLevel>info</LogLevel></Config>")
+        log = directory / "runtime.log"
+        with log.open("w") as output:
+            process = subprocess.Popen([str(binary), "-nobrowser", f"-data={tmp}"], stdout=output, stderr=subprocess.STDOUT, env={**os.environ,"HOME":tmp,"XDG_DATA_HOME":tmp})
+            try:
+                for i in range(60):
+                    if process.poll() is not None:
+                        raise RuntimeError("Prowlarr exited")
+                    try:
+                        status = req(base, "/api/v1/system/status")
+                        break
+                    except (OSError, RuntimeError):
+                        time.sleep(1)
+                else:
+                    raise RuntimeError("Prowlarr did not start")
+                print("Prowlarr runtime", status["version"], flush=True)
+                schema = {x["definitionName"]: x for x in req(base, "/api/v1/indexer/schema") if x.get("definitionName")}
+                names = ["bt4g-time", "bt4g-size", "bt4g-stock", "personal-stremthru", "personal-torrentzota"]
+                assert set(names+["52bt"]) <= schema.keys(), set(names)-schema.keys()
+                ids = {name: add(base, schema, name, url) for name in names}
+                def lookup(i, query, t="search", extra=None):
+                    return req(base, f"/{i}/api?" + urllib.parse.urlencode({"t":t,"q":query,**(extra or {})}), xml=True)
+                def entries(feed):
+                    assert feed.tag == "rss", ET.tostring(feed)
+                    return feed.findall(".//item")
+                started = time.monotonic()
+                with cf.ThreadPoolExecutor(max_workers=10) as pool:
+                    feeds = list(pool.map(lambda n: lookup(ids["bt4g-time"], f"ubuntu{n}"), range(10)))
+                elapsed = time.monotonic() - started
+                assert all(len(entries(f)) == 1 for f in feeds)
+                for item in [entries(f)[0] for f in feeds]:
+                    assert item.findtext("link") == MAGNET, item.findtext("link")
+                    assert item.find(".//{http://torznab.com/schemas/2015/feed}attr[@name='infohash']").get("value").lower() == HASH
+                with lock:
+                    relevant = [t for t,p,q in requests_seen if p == "/search" and (q.get("q") or [""])[0].startswith("ubuntu")]
+                assert len(relevant) == 10, len(relevant)
+                assert max(relevant)-min(relevant) < 2.0, relevant
+                print(f"10 parallel explicit-zero searches in {elapsed:.3f}s; arrival span {max(relevant)-min(relevant):.3f}s", flush=True)
+                assert len(entries(lookup(ids["bt4g-size"], "size-check"))) == 1
+                assert any(q.get("orderby") == ["size"] for _,_,q in requests_seen)
+                with cf.ThreadPoolExecutor(max_workers=2) as pool:
+                    list(pool.map(lambda n: lookup(ids["bt4g-stock"], f"default{n}"), range(2)))
+                with lock:
+                    stamps = [t for t,p,q in requests_seen if (q.get("q") or [""])[0].startswith("default")]
+                assert len(stamps)==2 and max(stamps)-min(stamps) >= 1.8, stamps
+                f=lookup(ids["personal-stremthru"], "", "tvsearch", {"imdbid":"tt1234567","season":2,"ep":11})
+                assert len(entries(f)) == 1
+                assert any(q.get("imdbid")==["tt1234567"] and q.get("season")==["2"] and q.get("ep")==["11"] for _,_,q in requests_seen)
+                f=lookup(ids["personal-torrentzota"], "Fixture")
+                rows=entries(f)
+                assert rows and "2026" in rows[0].findtext("pubDate"), ET.tostring(f)
+                assert "30 Dec" in rows[0].findtext("pubDate"), rows[0].findtext("pubDate")
+                assert any(q.get("page")==["1"] for _,p,q in requests_seen if p=="/search/index") and any(q.get("page")==["2"] for _,p,q in requests_seen if p=="/search/index")
+                link=rows[0].findtext("link")
+                class NoRedirect(urllib.request.HTTPRedirectHandler):
+                    def redirect_request(self,*args,**kwargs):
+                        return None
+                try:
+                    urllib.request.build_opener(NoRedirect).open(link,timeout=10)
+                    raise AssertionError("Expected magnet redirect")
+                except urllib.error.HTTPError as e:
+                    assert e.code in (301,302,307,308) and e.headers.get("Location")==MAGNET,(e.code,e.headers.get("Location"))
+                print("Custom definitions, default delay, direct public magnet, IMDb and HTML download: OK", flush=True)
+            except BaseException:
+                print(log.read_text()[-3500:], file=sys.stderr)
+                raise
+            finally:
+                process.terminate()
+                try: process.wait(timeout=10)
+                except subprocess.TimeoutExpired: process.kill()
+    server.shutdown()
+if __name__=="__main__":
+    main()

@@ -1,0 +1,65 @@
+---
+id: bt4g-time
+name: BT4G-Time
+description: BT4G Torrent Search Engine
+language: zh-CN
+type: public
+encoding: UTF-8
+requestDelay: 0
+links:
+  - https://bt4gprx.com/
+settings: []
+caps:
+  categories:
+    2000: Movies
+    5000: TV
+  modes:
+    search: [q]
+    tv-search: [q]
+    movie-search: [q]
+search:
+  paths:
+    - path: search
+      inheritinputs: true
+      inputs:
+        orderby: time
+      response:
+        type: xml
+  inputs:
+    q: "{{ if .Keywords }}{{ .Keywords }}{{ else }}1080p{{ end }}"
+    category: all
+    page: rss
+  rows:
+    selector: rss > channel > item
+  fields:
+    title:
+      selector: title
+    details:
+      selector: guid
+    magnet:
+      selector: link
+    infohash:
+      selector: link
+      filters:
+        - name: regexp
+          args: '(?i)btih:([a-f0-9]{40})'
+    size:
+      selector: description
+      filters:
+        - name: regexp
+          args: '(?i)<br>([\d.]+\s*[KMGTPE]?i?B)<br>'
+    date:
+      selector: pubDate
+      filters:
+        - name: re_replace
+          args: ['^(\w{3}),(\d)', '$1, $2']
+        - name: replace
+          args: ['-0000', '+0000']
+        - name: dateparse
+          args: 'Mon, 2 Jan 2006 15:04:05 -0700'
+    category:
+      text: "2000,5000"
+    downloadvolumefactor:
+      text: 0
+    uploadvolumefactor:
+      text: 1

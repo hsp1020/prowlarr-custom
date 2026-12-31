@@ -1,0 +1,102 @@
+name: Build verified Prowlarr ARM64
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/build.yml'
+      - 'patches/**'
+      - 'deployment/build.sh'
+      - 'deployment/smoke.py'
+      - 'Dockerfile'
+  schedule:
+    - cron: '*/30 * * * *'
+  workflow_dispatch:
+permissions:
+  contents: write
+  packages: write
+concurrency:
+  group: prowlarr-stable-build
+  cancel-in-progress: false
+jobs:
+  build:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check latest stable release and patch fingerprint
+        id: release
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          tag="$(gh api repos/Prowlarr/Prowlarr/releases/latest --jq .tag_name)"
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          patch="$(git ls-files -z patches deployment/build.sh deployment/smoke.py Dockerfile .github/workflows/build.yml | sort -z | xargs -0 sha256sum | sha256sum | cut -c1-12)"
+          release="$tag-custom-$patch"
+          printf 'upstream=%s\nrelease=%s\n' "$tag" "$release" >>"$GITHUB_OUTPUT"
+          if gh release view "$release" --json isDraft --jq '.isDraft' 2>/dev/null | grep -qx false; then
+            echo 'needed=false' >>"$GITHUB_OUTPUT"
+          else
+            echo 'needed=true' >>"$GITHUB_OUTPUT"
+          fi
+      - if: steps.release.outputs.needed == 'true'
+        name: Checkout official Prowlarr source
+        env:
+          TAG: ${{ steps.release.outputs.upstream }}
+        run: git clone --depth 1 --branch "$TAG" https://github.com/Prowlarr/Prowlarr.git upstream
+      - if: steps.release.outputs.needed == 'true'
+        uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: upstream/global.json
+      - if: steps.release.outputs.needed == 'true'
+        name: Restore, compile, patch and run live local fixtures
+        env:
+          TAG: ${{ steps.release.outputs.upstream }}
+        run: bash deployment/build.sh "$TAG"
+      - if: steps.release.outputs.needed == 'true'
+        name: Build and verify ARM64 container
+        env:
+          RELEASE: ${{ steps.release.outputs.release }}
+          UPSTREAM: ${{ steps.release.outputs.upstream }}
+        run: |
+          set -Eeuo pipefail
+          image="ghcr.io/${GITHUB_REPOSITORY,,}:$RELEASE"
+          docker build --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" --label "org.opencontainers.image.version=$UPSTREAM" --label "org.opencontainers.image.revision=$GITHUB_SHA" -t "$image" .
+          test "$(docker image inspect "$image" -f '{{.Architecture}}')" = arm64
+          tmp="$(mktemp -d)"
+          chmod 777 "$tmp"
+          printf '<Config><BindAddress>*</BindAddress><Port>9696</Port><ApiKey>0123456789abcdef0123456789abcdef</ApiKey><AuthenticationMethod>Forms</AuthenticationMethod><AuthenticationRequired>Enabled</AuthenticationRequired><LaunchBrowser>False</LaunchBrowser></Config>' > "$tmp/config.xml"
+          chmod 666 "$tmp/config.xml"
+          docker run -d --rm --name prowlarr-smoke -p 127.0.0.1:19696:9696 -v "$tmp:/config" "$image"
+          trap 'docker rm -f prowlarr-smoke >/dev/null 2>&1 || true; rm -rf "$tmp"' EXIT
+          for i in {1..60}; do
+            if curl -fsS -H 'X-Api-Key: 0123456789abcdef0123456789abcdef' http://127.0.0.1:19696/api/v1/system/status -o /tmp/status.json; then break; fi
+            sleep 1
+          done
+          python3 - "$UPSTREAM" <<'PY'
+          import json,sys
+          assert json.load(open('/tmp/status.json'))['version'] == sys.argv[1][1:]
+          PY
+          docker save "$image" | gzip -1 > prowlarr-arm64.tar.gz
+          sha256sum prowlarr-arm64.tar.gz > prowlarr-arm64.tar.gz.sha256
+          # Supply exact patched corresponding source with the GPL release.
+          tar -czf prowlarr-patched-source.tar.gz --exclude=.git --exclude=_output --exclude=_temp --exclude=_tests -C upstream .
+      - if: steps.release.outputs.needed == 'true'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - if: steps.release.outputs.needed == 'true'
+        name: Publish verified image and immutable release
+        env:
+          RELEASE: ${{ steps.release.outputs.release }}
+          UPSTREAM: ${{ steps.release.outputs.upstream }}
+        run: |
+          set -Eeuo pipefail
+          base="ghcr.io/${GITHUB_REPOSITORY,,}"
+          docker push "$base:$RELEASE"
+          docker tag "$base:$RELEASE" "$base:latest"
+          docker push "$base:latest"
+          gh release create "$RELEASE" --target "$GITHUB_SHA" --title "$RELEASE" --notes "Upstream $UPSTREAM; native ARM64; local protocol fixtures and container startup passed." --latest prowlarr-arm64.tar.gz prowlarr-arm64.tar.gz.sha256 prowlarr-patched-source.tar.gz

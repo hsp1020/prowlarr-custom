@@ -1,0 +1,7 @@
+upstream
+.git
+.github
+patches
+definitions
+deployment
+*.md

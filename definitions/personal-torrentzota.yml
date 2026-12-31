@@ -1,0 +1,119 @@
+---
+id: personal-torrentzota
+name: Torrentzota
+description: "TorrentZota Korean Indexer"
+language: ko-KR
+type: public
+encoding: UTF-8
+requestDelay: 0
+links:
+  - https://torrentzota217.com/
+legacylinks:
+  - https://torrentzota169.com/
+caps:
+  categorymappings:
+    # [영화]
+    - {id: "해외영화", cat: Movies/Foreign, desc: "해외영화"}
+    - {id: "한국영화", cat: Movies/Other, desc: "한국영화"}
+    - {id: "넷플릭스 영화", cat: Movies/Other, desc: "넷플릭스 영화"}
+    - {id: "개봉예정작", cat: Movies/Other, desc: "개봉예정작"} # 추가됨
+    - {id: "토렌트 극장판", cat: Movies/Other, desc: "극장판"} # 추가됨
+    # [TV - 드라마/예능/시사]
+    - {id: "한국드라마", cat: TV/Other, desc: "한국드라마"}
+    - {id: "해외드라마", cat: TV/Foreign, desc: "해외드라마"}
+    - {id: "넷플릭스 시리즈", cat: TV/Other, desc: "넷플릭스 시리즈"}
+    - {id: "예능", cat: TV/Other, desc: "예능"}
+    - {id: "예능·오락", cat: TV/Other, desc: "예능·오락"}
+    - {id: "토렌트 방영중", cat: TV/Other, desc: "방영중 드라마"}
+    - {id: "토렌트 종영", cat: TV/Other, desc: "종영 드라마"}
+    - {id: "토렌트 방송추출", cat: TV/Other, desc: "방송추출"} # 추가됨
+    - {id: "토렌트 완결팩", cat: TV/Other, desc: "완결팩"} # 추가됨
+    - {id: "시사교양", cat: TV/Documentary, desc: "시사교양"}
+    - {id: "다큐·교양", cat: TV/Documentary, desc: "다큐·교양"}
+    - {id: "스포츠", cat: TV/Sport, desc: "스포츠"} # 추가됨
+    - {id: "유아·어린이", cat: TV/Other, desc: "유아·어린이"}
+    - {id: "유튜브", cat: TV/Other, desc: "유튜브"}
+    # [애니메이션/만화]
+    - {id: "애니", cat: TV/Anime, desc: "애니"}
+    - {id: "애니메이션", cat: TV/Anime, desc: "애니메이션"}
+    - {id: "만화", cat: Books/Comics, desc: "만화"}
+    # [도서/강좌]
+    - {id: "전자북·강좌", cat: Books/EBook, desc: "전자북·강좌"}
+    # [음악]
+    - {id: "토렌트 가요", cat: Audio/Other, desc: "가요"}
+    - {id: "토렌트 팝", cat: Audio/Other, desc: "팝"}
+    - {id: "토렌트 인디", cat: Audio/Other, desc: "인디"}
+    - {id: "토렌트 재즈", cat: Audio/Other, desc: "재즈"}
+    - {id: "토렌트 OST", cat: Audio/Other, desc: "OST"}
+    # [소프트웨어/MAC]
+    - {id: "토렌트 MAC", cat: PC/Mac, desc: "Mac"}
+    - {id: "토렌트 시스템", cat: PC, desc: "시스템/OS"}
+    - {id: "토렌트 어플", cat: PC, desc: "어플리케이션"} # PC/Mobile-Other -> PC 변경 완료
+    # [게임]
+    - {id: "토렌트 게임", cat: PC/Games, desc: "게임"}
+    - {id: "토렌트 롤플레잉", cat: PC/Games, desc: "롤플레잉"}
+    - {id: "토렌트 스포츠/레이싱", cat: PC/Games, desc: "스포츠/레이싱"}
+    - {id: "토렌트 전략/시물", cat: PC/Games, desc: "전략/시뮬레이션"}
+    # [성인/기타]
+    - {id: "19+", cat: XXX, desc: "19+"} # 추가됨
+    - {id: "Other", cat: Other, desc: "Other"} # 추가됨
+    - {id: "토렌트 미분류", cat: Other, desc: "미분류"}
+  modes:
+    search: [q]
+    tv-search: [q, season, ep]
+    movie-search: [q]
+    music-search: [q]
+    book-search: [q]
+settings: []
+download:
+  selectors:
+    - selector: a[href^="magnet:?xt=urn:btih:"]
+      attribute: href
+search:
+  paths:
+    - path: search/index
+      inputs:
+        page: 1
+    - path: search/index
+      inputs:
+        page: 2
+  inputs:
+    keywords: "{{ .Keywords }}"
+    search_type: 0
+  rows:
+    selector: div.topic-item
+    filters:
+      - name: andmatch
+  fields:
+    category:
+      selector: span.badge
+      optional: true
+      default: "Other"
+    title:
+      selector: a.item-link
+      attribute: title
+      default: "{{ .Result.text }}"
+    details:
+      selector: a.item-link
+      attribute: href
+    download:
+      selector: a.item-link
+      attribute: href
+    size:
+      selector: div:nth-last-child(2)
+    date:
+      selector: div.topic-item > div:last-child
+      filters:
+        - name: replace
+          args: ["\n", ""]
+        - name: trim
+        - name: dateparse
+          args: "yy.MM.dd"
+    seeders:
+      text: 1
+    leechers:
+      text: 1
+    downloadvolumefactor:
+      text: 0
+    uploadvolumefactor:
+      text: 1

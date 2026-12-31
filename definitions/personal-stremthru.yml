@@ -1,0 +1,65 @@
+---
+id: personal-stremthru
+name: Stremthru
+description: StremThru Torznab search
+language: en-US
+type: public
+encoding: UTF-8
+requestDelay: 0
+testlinktorrent: false
+links:
+  - https://stremthru.13377001.xyz/
+caps:
+  categories:
+    Movies: Movies
+    TV: TV
+  modes:
+    search: [q]
+    movie-search: [q, imdbid]
+    tv-search: [q, imdbid, season, ep]
+  allowrawsearch: true
+  allowtvsearchimdb: true
+settings: []
+search:
+  paths:
+    - path: /v0/torznab/api
+      method: get
+      response:
+        type: xml
+  inputs:
+    t: "search"
+    q: "{{ .Query.Q }}"
+    imdbid: "{{ .Query.IMDBID }}"
+    season: "{{ .Query.Season }}"
+    ep: "{{ .Query.Ep }}"
+  rows:
+    selector: rss > channel > item
+  fields:
+    title:
+      selector: title
+    category:
+      selector: category
+    infohash:
+      selector: guid
+      optional: true
+    magnet:
+      selector: link
+      optional: true
+    download:
+      selector: link
+      optional: true
+    details:
+      selector: link
+      optional: true
+    size:
+      selector: enclosure[length]
+      attribute: length
+      optional: true
+      default: "0 B"
+    date:
+      selector: pubDate
+      optional: true
+    seeders:
+      text: "0"
+    leechers:
+      text: "0"

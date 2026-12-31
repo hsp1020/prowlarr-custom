@@ -1,0 +1,46 @@
+#!/usr/bin/env python3
+"""Fail closed when the upstream contract changes; never patch unrelated providers."""
+from pathlib import Path
+import sys
+
+root = Path(sys.argv[1])
+def replace(path, old, new):
+    file = root / path
+    text = file.read_text(encoding="utf-8")
+    if text.count(old) != 1:
+        raise SystemExit(f"Upstream changed: {path}; expected one exact match")
+    file.write_text(text.replace(old, new), encoding="utf-8")
+
+replace("src/NzbDrone.Core/Indexers/Definitions/Cardigann/Cardigann.cs",
+        "definition.RequestDelay.HasValue && definition.RequestDelay.Value > base.RateLimit.TotalSeconds",
+        "definition.RequestDelay.HasValue && definition.RequestDelay.Value >= 0 && double.IsFinite(definition.RequestDelay.Value)")
+# Keep already-available public magnet links as-is. Do not alter private or
+# semi-private links, protected HTTP downloads, or provider-side limits.
+replace("src/Prowlarr.Api.V1/Indexers/NewznabController.cs",
+        "result.DownloadUrl = result.DownloadUrl.IsNotNullOrWhiteSpace() ? _downloadMappingService.ConvertToProxyLink(new Uri(result.DownloadUrl), request.server, indexerDef.Id, result.Title).AbsoluteUri : null;",
+        """result.DownloadUrl = result.DownloadUrl.IsNotNullOrWhiteSpace()
+                            ? result.IndexerPrivacy == IndexerPrivacy.Public && new Uri(result.DownloadUrl).Scheme == "magnet"
+                                ? result.DownloadUrl
+                                : _downloadMappingService.ConvertToProxyLink(new Uri(result.DownloadUrl), request.server, indexerDef.Id, result.Title).AbsoluteUri
+                            : null;""")
+replace("src/Prowlarr.Api.V1/Indexers/NewznabController.cs",
+        "((TorrentInfo)result).MagnetUrl = ((TorrentInfo)result).MagnetUrl.IsNotNullOrWhiteSpace() ? _downloadMappingService.ConvertToProxyLink(new Uri(((TorrentInfo)result).MagnetUrl), request.server, indexerDef.Id, result.Title).AbsoluteUri : null;",
+        """var magnet = ((TorrentInfo)result).MagnetUrl;
+                            ((TorrentInfo)result).MagnetUrl = magnet.IsNotNullOrWhiteSpace()
+                                ? result.IndexerPrivacy == IndexerPrivacy.Public && new Uri(magnet).Scheme == "magnet"
+                                    ? magnet
+                                    : _downloadMappingService.ConvertToProxyLink(new Uri(magnet), request.server, indexerDef.Id, result.Title).AbsoluteUri
+                                : null;""")
+replace("src/NzbDrone.Core/IndexerSearch/NewznabResults.cs",
+        'GetNabElement("infohash", RemoveInvalidXMLChars(t.InfoHash), protocol),',
+        '''GetNabElement("infohash", RemoveInvalidXMLChars(t.InfoHash), protocol),
+                            r.IndexerPrivacy == IndexerPrivacy.Public && t.MagnetUrl != null && t.MagnetUrl.StartsWith("magnet:", StringComparison.OrdinalIgnoreCase)
+                                ? GetNabElement("magneturl", t.MagnetUrl, protocol) : null,''')
+
+# Stable 3.2.1 still includes a high-severity recursive YAML-node DoS.
+# Upgrade just that dependency when the exact vulnerable pin is present.
+core_project = root / "src/NzbDrone.Core/Prowlarr.Core.csproj"
+if 'Include="YamlDotNet" Version="18.1.1"' in core_project.read_text():
+    replace("src/NzbDrone.Core/Prowlarr.Core.csproj",
+            'Include="YamlDotNet" Version="18.1.1"',
+            'Include="YamlDotNet" Version="18.1.2"')
