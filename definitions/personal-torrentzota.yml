@@ -60,7 +60,7 @@ caps:
     - {id: "토렌트 미분류", cat: Other, desc: "미분류"}
   modes:
     search: [q]
-    tv-search: [q, season, ep]
+    tv-search: [q]
     movie-search: [q]
     music-search: [q]
     book-search: [q]

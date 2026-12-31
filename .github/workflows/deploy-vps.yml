@@ -1,5 +1,12 @@
 name: Deploy verified Prowlarr to VPS
 on:
+  push:
+    branches: [main]
+    paths:
+      - 'definitions/**'
+      - 'deployment/configure.py'
+      - 'deployment/update.sh'
+      - 'deployment/install.sh'
   workflow_run:
     workflows: ['Build verified Prowlarr ARM64']
     types: [completed]
@@ -13,20 +20,30 @@ concurrency:
   cancel-in-progress: false
 jobs:
   deploy:
-    if: github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_branch == 'main')
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_branch == 'main')
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - name: Check whether verified image was actually published
+      - name: Check verified release or definition-only change
         id: published
         env:
           GH_TOKEN: ${{ github.token }}
           RUN_ID: ${{ github.event.workflow_run.id }}
+          BEFORE: ${{ github.event.before }}
         shell: bash
         run: |
           set -Eeuo pipefail
           if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
             echo 'deploy=true' >> "$GITHUB_OUTPUT"
+          elif [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            [[ "$BEFORE" =~ ^[a-f0-9]{40}$ ]]
+            changed="$(gh api "repos/$GITHUB_REPOSITORY/compare/$BEFORE...$GITHUB_SHA" --jq '.files[].filename')"
+            if grep -Eq '^(patches/|deployment/(build\.sh|smoke\.py)$|Dockerfile$|\.github/workflows/build\.yml$)' <<< "$changed"; then
+              echo 'Image build required; wait for verified release.'
+              echo 'deploy=false' >> "$GITHUB_OUTPUT"
+            else
+              echo 'deploy=true' >> "$GITHUB_OUTPUT"
+            fi
           else
             [[ "$RUN_ID" =~ ^[0-9]+$ ]]
             if gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/jobs" --jq '.jobs[].steps[] | select(.name == "Publish verified image and immutable release") | .conclusion' | grep -qx success; then
