@@ -9,7 +9,7 @@ import xml.etree.ElementTree as ET
 ROOT = Path(os.environ.get("PROWLARR_ROOT", "/home/ubuntu/prowlarr"))
 BASE = os.environ.get("PROWLARR_LOCAL_URL", "http://127.0.0.1:9696")
 KEY = ET.parse(ROOT / "config/config.xml").findtext("ApiKey")
-EXPECTED = {"bt4g-time":"BT4G-Time", "bt4g-size":"BT4G-Size",
+EXPECTED = {"bt4g-time":"BT4G1", "bt4g-size":"BT4G2",
             "52bt":"52BT", "personal-torrentzota":"Torrentzota", "personal-stremthru":"Stremthru"}
 
 class ApiHTTPError(RuntimeError):
@@ -121,6 +121,14 @@ def verify(live=False):
     if not isinstance(definitions,list):
         raise RuntimeError("Invalid Prowlarr indexer API response")
     if not live:
+        # One-time owner-requested display name edit, removed after deployment.
+        changes={"bt4g-time":("BT4G-Time","BT4G1"),"bt4g-size":("BT4G-Size","BT4G2")}
+        for row in definitions:
+            names=changes.get(row.get("definitionName"))
+            if names and row.get("name")==names[0]:
+                row["name"]=names[1]
+                call(f"/api/v1/indexer/{row['id']}?forceSave=true","PUT",row)
+                print("Renamed indexer:",names[0],"->",names[1],flush=True)
         # After initial bootstrap, indexer selection and tags belong to the user.
         # Routine deployment only checks that the local authenticated API works.
         print("Prowlarr API OK; existing indexer configuration preserved",flush=True)
