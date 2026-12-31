@@ -118,9 +118,9 @@ chmod 600 "$CONFIG/config.xml"
 docker run -d --name prowlarr --restart unless-stopped --network traefik_default -p "$public_bind:9696:9696" \
   -e TZ=Asia/Seoul -v "$CONFIG:/config" "$image" >/dev/null
 docker network connect bridge prowlarr
-# The existing Tor listener is bound to the default bridge gateway.
-docker exec prowlarr bash -c 'timeout 5 bash -c "exec 3<>/dev/tcp/172.17.0.1/9050"'
 if [[ "$first" == true ]]; then
+  # Validate Tor only when bootstrapping the initial indexer configuration.
+  docker exec prowlarr bash -c 'timeout 5 bash -c "exec 3<>/dev/tcp/172.17.0.1/9050"'
   python3 deployment/configure.py --setup --live
 else
   python3 deployment/configure.py

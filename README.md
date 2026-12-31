@@ -26,9 +26,10 @@ definition updates. Runtime credentials and data are never committed.
 
 Run `sudo /bin/bash /home/ubuntu/prowlarr-custom/deployment/install.sh` from
 the checked-out repository only once the matching verified release exists.
-The installer keeps runtime configuration on the VPS, not in Git. It verifies
-all five indexer registrations, live searches (except temporary 52BT 403/429)
-and the existing Tor connection
-before enabling the 30-minute check. Jackett is intentionally not stopped.
+The installer keeps runtime configuration on the VPS, not in Git. Only first
+installation verifies all five initial indexer registrations, live searches
+(except temporary 52BT 403/429), and the existing Tor connection. Subsequent
+updates verify startup and the local authenticated API only; user-managed
+indexers, enable state, and proxy tags are not deployment prerequisites. Jackett is intentionally not stopped.
 The Torrentzota watcher accepts only a valid HTTPS Torrentzota host, tests the
 new settings, and restores the previous settings if replacement fails.

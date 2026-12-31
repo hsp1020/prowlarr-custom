@@ -139,6 +139,13 @@ def verify(live=False):
     status=wait()
     print("Prowlarr version:", status["version"],flush=True)
     definitions=call("/api/v1/indexer")
+    if not isinstance(definitions,list):
+        raise RuntimeError("Invalid Prowlarr indexer API response")
+    if not live:
+        # After initial bootstrap, indexer selection and tags belong to the user.
+        # Routine deployment only checks that the local authenticated API works.
+        print("Prowlarr API OK; existing indexer configuration preserved",flush=True)
+        return status
     tags=call("/api/v1/tag")
     tor_id=next(t["id"] for t in tags if t["label"]=="tor")
     by_name={x["definitionName"]:x for x in definitions}
