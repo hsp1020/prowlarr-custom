@@ -118,7 +118,7 @@ replace("src/NzbDrone.Core/Indexers/HttpIndexerBase.cs",
 # Opt-in BT4G RSS routing groups, without response-triggered route switching.
 replace("src/NzbDrone.Core/Indexers/IndexerHttpClient.cs",
     "using System.Collections.Generic;",
-    "using System.Collections.Generic;\nusing System.Net;\nusing System.Net.Http;")
+    "using System.Collections.Generic;\nusing System.Net;\nusing HttpMethod = System.Net.Http.HttpMethod;")
 replace("src/NzbDrone.Core/Indexers/IndexerHttpClient.cs",
     "using NzbDrone.Core.IndexerProxies.FlareSolverr;",
     "using NzbDrone.Core.IndexerProxies.FlareSolverr;\nusing NzbDrone.Core.Indexers.Definitions.Cardigann;\nusing NzbDrone.Core.IndexerProxies.Socks5;")
