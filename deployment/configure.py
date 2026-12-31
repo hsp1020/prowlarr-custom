@@ -122,22 +122,81 @@ def verify(live=False):
             assert caps is not None and "imdbid" in caps.get("supportedParams",""),key
         print("CAPS OK:",key,"id",row["id"],flush=True)
     if live:
-        # One harmless metadata search per indexer; do not request media.
-        # No empty response is silently reported as a populated success.
+        # The comparison uses search metadata only. No playable video or
+        # audio is requested. Each existing indexer is queried once.
+        queries={
+            "bt4g-time":{"t":"search","q":"ubuntu"},
+            "bt4g-size":{"t":"search","q":"ubuntu"},
+            "52bt":{"t":"search","q":"good partner"},
+            "personal-torrentzota":{"t":"search","q":"굿파트너"},
+            "personal-stremthru":{"t":"tvsearch","imdbid":"tt34993190","season":1,"ep":11},
+        }
+        old_ids={"bt4g-time":"bt4g","52bt":"52bt","personal-torrentzota":"torrentzota","personal-stremthru":"stremthru"}
+        old_key=None
+        old_path=Path("/home/ubuntu/jackett/config/Jackett/ServerConfig.json")
+        if old_path.is_file():
+            old=json.loads(old_path.read_text())
+            old_key=next((v for k,v in old.items() if k.lower()=="apikey"),None)
+        ns="{http://torznab.com/schemas/2015/feed}"
+        def stats(rows):
+            hashes=set()
+            for row in rows:
+                attr=row.find(f"{ns}attr[@name='infohash']")
+                if attr is not None and attr.get("value"):
+                    hashes.add(attr.get("value").lower())
+                link=row.findtext("link") or ""
+                match=re.search(r"(?i)btih:([a-f0-9]{40})",link)
+                if match:hashes.add(match[1].lower())
+            return len(rows),hashes
         def search(key):
             row=by_name[key]
-            params={"t":"search","q":"ubuntu" if key.startswith("bt4g") or key=="52bt" else "2026"}
+            params=queries[key]
+            start=time.monotonic()
             feed=call(f"/{row['id']}/api?"+urllib.parse.urlencode(params),xml=True,timeout=25)
             assert feed.tag=="rss",key
             results=feed.findall(".//item")
-            if any(x.findtext("title") is None for x in results):
-                raise RuntimeError("Malformed items: "+key)
-            print(f"LIVE {key}: {len(results)} results",flush=True)
-            return key,len(results)
+            assert all(x.findtext("title") is not None for x in results),key
+            n,h=stats(results)
+            print(f"LIVE {key}: {n} results, {len(h)} unique known hashes, {time.monotonic()-start:.3f}s",flush=True)
+            return key,results
         with cf.ThreadPoolExecutor(max_workers=3) as pool:
             outcomes=dict(pool.map(search,EXPECTED))
-        if not outcomes["bt4g-time"] or not outcomes["bt4g-size"] or not outcomes["52bt"]:
-            raise RuntimeError("Expected nonempty Ubuntu search on BT4G-Time/Size and 52BT")
+        # A successful XML response with no rows is an incomplete live check.
+        if not all(outcomes.values()):
+            raise RuntimeError("Empty live probes: "+", ".join(k for k,v in outcomes.items() if not v))
+        if old_key:
+            for key,idx in old_ids.items():
+                params={**queries[key],"apikey":old_key}
+                url="http://127.0.0.1:9117/api/v2.0/indexers/"+idx+"/results/torznab/api?"+urllib.parse.urlencode(params)
+                start=time.monotonic()
+                try:
+                    with urllib.request.urlopen(url,timeout=22) as response:
+                        old_feed=ET.fromstring(response.read())
+                    assert old_feed.tag=="rss"
+                    old_n,old_hash=stats(old_feed.findall(".//item"))
+                    new_n,new_hash=stats(outcomes[key])
+                    print(f"COMPARE {key}: Jackett={old_n}/{len(old_hash)} ({time.monotonic()-start:.3f}s), Prowlarr={new_n}/{len(new_hash)}, shared hashes={len(old_hash & new_hash)}",flush=True)
+                except (OSError,ValueError,ET.ParseError,AssertionError):
+                    print("Jackett baseline unavailable:",key,flush=True)
+        # Verify Torrentzota's actual download response, not the media.
+        row=outcomes["personal-torrentzota"][0]
+        from email.utils import parsedate_to_datetime
+        assert parsedate_to_datetime(row.findtext("pubDate"))
+        link=row.findtext("link") or ""
+        if re.match(r"magnet:\?xt=urn:btih:",link,re.I):
+            print("Torrentzota: direct magnet",flush=True)
+        else:
+            assert urllib.parse.urlsplit(link).netloc==urllib.parse.urlsplit(BASE).netloc
+            class NoRedirect(urllib.request.HTTPRedirectHandler):
+                def redirect_request(self,*args,**kwargs):return None
+            try:
+                with urllib.request.build_opener(NoRedirect).open(link,timeout=20) as response:
+                    data=response.read(1024)
+                    assert response.headers.get("Content-Type","").startswith("application/x-bittorrent") and data.startswith(b"d"), "Invalid torrent metadata response"
+                print("Torrentzota: .torrent metadata endpoint OK",flush=True)
+            except urllib.error.HTTPError as e:
+                assert e.code in (301,302,307,308) and re.match(r"magnet:\?xt=urn:btih:",e.headers.get("Location",""),re.I), f"Torrentzota download HTTP {e.code}"
+                print("Torrentzota: magnet redirect OK",flush=True)
     return status
 
 if __name__=="__main__":
