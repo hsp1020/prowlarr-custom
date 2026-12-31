@@ -6,6 +6,10 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import socket
+import socketserver
+import select
+import struct
 import sys
 import tempfile
 import threading
@@ -53,6 +57,54 @@ class Fixture(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body.encode())
 
+class LocalSocks(socketserver.BaseRequestHandler):
+    """Fixture-only SOCKS5 relay. Refuse any non-fixture destination."""
+    def handle(self):
+        client=self.request
+        client.settimeout(10)
+        def read_exact(n):
+            data=b""
+            while len(data)<n:
+                part=client.recv(n-len(data))
+                if not part: raise EOFError()
+                data+=part
+            return data
+        target=None
+        try:
+            ver,n=read_exact(2)
+            assert ver==5 and 0 in read_exact(n)
+            client.sendall(b"\x05\x00")
+            ver,cmd,_,atyp=read_exact(4)
+            assert ver==5 and cmd==1
+            if atyp==1: host=socket.inet_ntoa(read_exact(4))
+            elif atyp==3: host=read_exact(read_exact(1)[0]).decode()
+            elif atyp==4: host=socket.inet_ntop(socket.AF_INET6,read_exact(16))
+            else: raise AssertionError("unexpected address type")
+            port=struct.unpack("!H",read_exact(2))[0]
+            assert host in ("127.0.0.1","localhost") and port==self.server.fixture_port, (host,port)
+            target=socket.create_connection(("127.0.0.1",port),timeout=5)
+            with lock:self.server.hits+=1
+            client.sendall(b"\x05\x00\x00\x01"+b"\x00"*6)
+            while True:
+                ready,_,_=select.select([client,target],[],[],10)
+                if not ready:return
+                for a in ready:
+                    data=a.recv(65536)
+                    if not data:return
+                    (target if a is client else client).sendall(data)
+        except (OSError,EOFError):
+            pass
+        finally:
+            if target:target.close()
+
+class LocalSocksServer(socketserver.ThreadingTCPServer):
+    daemon_threads=True
+    allow_reuse_address=True
+    def __init__(self,fixture_port):
+        self.fixture_port=fixture_port
+        self.hits=0
+        super().__init__(("127.0.0.1",0),LocalSocks)
+
 def req(base, path, method="GET", data=None, xml=False):
     r = urllib.request.Request(base + path, data=json.dumps(data).encode() if data is not None else None,
                                method=method, headers={"X-Api-Key": KEY, "Content-Type": "application/json"})
@@ -67,9 +119,9 @@ def set_field(item, name, value):
     field = next(f for f in item["fields"] if f["name"] == name)
     field["value"] = value
 
-def add(base, schema, definition, url):
+def add(base, schema, definition, url, name=None):
     row = json.loads(json.dumps(schema[definition]))
-    row.update(name=definition, enable=False, appProfileId=1, priority=25, redirect=False)
+    row.update(name=name or definition, enable=False, appProfileId=1, priority=25, redirect=False)
     set_field(row, "baseUrl", url)
     set_field(row, "torrentBaseSettings.preferMagnetUrl", True)
     saved = req(base, "/api/v1/indexer", "POST", row)
@@ -199,6 +251,48 @@ def main():
                 remaining=(datetime.fromisoformat(provider["disabledTill"].replace("Z","+00:00"))-datetime.now(timezone.utc)).total_seconds()
                 assert 100 <= remaining <= 125, (remaining,provider)
                 print("Local auto-disable off; provider Retry-After preserved without escalation: OK", flush=True)
+                # Route fixtures use three local SOCKS relays only. They must
+                # not create additional upstream requests or switch away from
+                # a rate-limited path, and provider waits are shared by host.
+                proxies=[LocalSocksServer(server.server_port) for _ in range(3)]
+                for proxy in proxies: threading.Thread(target=proxy.serve_forever,daemon=True).start()
+                try:
+                    tt=add(base,schema,"bt4g-time",url,name="bt4g-time-route-fixture")
+                    ss=add(base,schema,"bt4g-size",url,name="bt4g-size-route-fixture")
+                    tags={name:req(base,"/api/v1/tag","POST",{"label":name})["id"] for name in ("bt4g-route-time", "bt4g-route-size")}
+                    proxy_schema=next(x for x in req(base,"/api/v1/indexerproxy/schema") if x["implementation"]=="Socks5")
+                    for p,name,label in zip(proxies,("BT4G Tor1","BT4G Tor2","BT4G Tor3"),("bt4g-route-time","bt4g-route-size","bt4g-route-size")):
+                        row=json.loads(json.dumps(proxy_schema))
+                        row.update(name=name,enable=False,tags=[])
+                        set_field(row,"host","127.0.0.1");set_field(row,"port",p.server_address[1])
+                        row["id"]=req(base,"/api/v1/indexerproxy","POST",row)["id"]
+                        row.update(enable=True,tags=[tags[label]])
+                        req(base,f"/api/v1/indexerproxy/{row['id']}?forceSave=true","PUT",row)
+                    for i,label in ((tt,"bt4g-route-time"),(ss,"bt4g-route-size")):
+                        row=req(base,f"/api/v1/indexer/{i}")
+                        row["tags"]=[tags[label]]
+                        req(base,f"/api/v1/indexer/{i}?forceSave=true","PUT",row)
+                    with cf.ThreadPoolExecutor(max_workers=6) as pool:
+                        assert all(len(entries(f))==1 for f in pool.map(lambda n:lookup(tt,f"route-time-{n}"),range(6)))
+                        assert all(len(entries(f))==1 for f in pool.map(lambda n:lookup(ss,f"route-size-{n}"),range(6)))
+                    assert [p.hits for p in proxies]==[3,3,3],[p.hits for p in proxies]
+                    with lock:
+                        observed=[q for _,_,q in requests_seen if (q.get("q") or [""])[0].startswith("route-")]
+                    assert len(observed)==12,len(observed)
+                    # First route is direct; a no-header 429 must stick to the
+                    # failing path for the next user-initiated request.
+                    limited_lookup(tt,"rate-local-route")
+                    assert len(entries(lookup(tt,"route-recovered")))==1
+                    assert proxies[0].hits==3,proxies[0].hits
+                    assert len(entries(lookup(tt,"route-next")))==1
+                    assert proxies[0].hits==4,proxies[0].hits
+                    limited_lookup(tt,"rate-provider-route")
+                    before=len(requests_seen)
+                    limited_lookup(ss,"route-blocked-other")
+                    assert len(requests_seen)==before,"explicit provider wait was bypassed"
+                    print("BT4G routing groups: direct/Tor1 and Tor2/Tor3, exact counts, shared provider wait: OK",flush=True)
+                finally:
+                    for proxy in proxies: proxy.shutdown();proxy.server_close()
             except BaseException:
                 print(log.read_text()[-3500:], file=sys.stderr)
                 raise

@@ -38,3 +38,14 @@ updates verify startup and the local authenticated API only; user-managed
 indexers, enable state, and proxy tags are not deployment prerequisites. Jackett is intentionally not stopped.
 The Torrentzota watcher accepts only a valid HTTPS Torrentzota host, tests the
 new settings, and restores the previous settings if replacement fails.
+
+## BT4G route groups
+
+BT4G-Time alternates its normal direct route with the configured Tor1 SOCKS
+listener. BT4G-Size alternates the two internal SOCKS listeners Tor2/Tor3.
+The one-time VPS setup keeps the original 9050 listener and adds private
+9052/9053 listeners to the existing Tor daemon; distinct exit IPs are not
+guaranteed or forced. No queries are multiplied or automatically retried,
+rate-limited routes do not switch to another route, and explicit provider
+Retry-After is shared by the two groups. Other indexers and later manual
+configuration changes remain untouched.

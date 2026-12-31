@@ -127,6 +127,11 @@ else
   # One-time non-gating recovery for the known pre-patch BT4G incident.
   python3 deployment/configure.py --recover-bt4g-incident || echo "BT4G recovery check unavailable; normal deployment retained"
 fi
+# One-time route-group setup after the new image is available.
+if [[ ! -e "$ROOT/bt4g-route-groups-v1" ]]; then
+  bash deployment/tor-route-setup.sh
+  python3 deployment/configure.py --configure-bt4g-routes
+fi
 printf '%s\n' "$definitions_hash" > "$ROOT/definitions-sha"
 trap - ERR
 if [[ -n "$previous" ]]; then
