@@ -81,27 +81,6 @@ def setup():
         host.update(username="admin",password=password,passwordConfirmation=password,
                     authenticationMethod="forms",authenticationRequired="enabled",updateMechanism="docker")
         call(f"/api/v1/config/host/{host['id']}", "PUT", host)
-    tags = call("/api/v1/tag")
-    tor = next((x for x in tags if x["label"]=="tor"),None)
-    if not tor:
-        tor = call("/api/v1/tag","POST",{"label":"tor"})
-    tor_id=tor["id"]
-    proxies=call("/api/v1/indexerproxy")
-    proxy=next((p for p in proxies if p["name"]=="Existing Tor SOCKS5"),None)
-    if not proxy:
-        proxy = next(x for x in call("/api/v1/indexerproxy/schema") if x["implementation"]=="Socks5")
-        proxy.update(name="Existing Tor SOCKS5",tags=[])
-        set_field(proxy,"host","172.17.0.1")
-        set_field(proxy,"port",9050)
-        # Create untagged, attach the tag, then exercise the actual BT4G
-        # route below. A failure is a failed installation, not a fallback
-        # to the direct connection.
-        proxy["id"]=call("/api/v1/indexerproxy","POST",proxy)["id"]
-        proxy["tags"]=[tor_id]
-        call(f"/api/v1/indexerproxy/{proxy['id']}?forceSave=true","PUT",proxy)
-    else:
-        if proxy["implementation"]!="Socks5" or tor_id not in proxy["tags"] or field_value(proxy,"host")!="172.17.0.1" or str(field_value(proxy,"port"))!="9050":
-            raise RuntimeError("Unexpected existing Tor proxy configuration")
     items=call("/api/v1/indexer")
     schema={x["definitionName"]:x for x in call("/api/v1/indexer/schema") if x.get("definitionName")}
     if not EXPECTED.keys() <= schema.keys():
@@ -115,7 +94,7 @@ def setup():
             continue
         row=schema[definition]
         row.update(name=name,enable=False,appProfileId=profile,priority=25,redirect=False,
-                   tags=[tor_id] if definition=="bt4g-size" else [])
+                   tags=[])
         set_field(row,"baseSettings.queryTimeout",20)
         set_field(row,"torrentBaseSettings.preferMagnetUrl",True)
         if definition=="52bt":
@@ -146,14 +125,12 @@ def verify(live=False):
         # Routine deployment only checks that the local authenticated API works.
         print("Prowlarr API OK; existing indexer configuration preserved",flush=True)
         return status
-    tags=call("/api/v1/tag")
-    tor_id=next(t["id"] for t in tags if t["label"]=="tor")
     by_name={x["definitionName"]:x for x in definitions}
     if not EXPECTED.keys() <= by_name.keys():
         raise RuntimeError("Required indexers missing")
     for key in EXPECTED:
         row=by_name[key]
-        if row["protocol"]!="torrent" or (tor_id in row["tags"]) != (key=="bt4g-size") or (live and not row["enable"]):
+        if row["protocol"]!="torrent" or (live and not row["enable"]):
             raise RuntimeError("Unexpected enable/proxy state: "+key)
         if not row["enable"]:
             print("Configured, disabled:",key,flush=True)
@@ -254,55 +231,8 @@ def verify(live=False):
                 print("Torrentzota: magnet redirect OK",flush=True)
     return status
 
-def configure_bt4g_routes():
-    """Configure named groups once; do not alter unrelated indexer tags."""
-    marker=ROOT / "bt4g-route-groups-v1"
-    if marker.exists():
-        return
-    rows={x.get("definitionName"):x for x in call("/api/v1/indexer")}
-    names=("bt4g-time","bt4g-size")
-    targets={n:rows[n] for n in names if n in rows}
-    if not targets:
-        print("No BT4G indexers configured; route setup skipped",flush=True)
-        marker.touch(mode=0o600,exist_ok=True)
-        return
-    if call("/api/v1/config/host").get("proxyEnabled"):
-        raise RuntimeError("Disable the global proxy before enabling direct BT4G route")
-    tags={t["label"]:t["id"] for t in call("/api/v1/tag")}
-    for label in ("bt4g-route-time","bt4g-route-size"):
-        if label not in tags:
-            tags[label]=call("/api/v1/tag","POST",{"label":label})["id"]
-    proxies={p["name"]:p for p in call("/api/v1/indexerproxy")}
-    schema=next(x for x in call("/api/v1/indexerproxy/schema") if x["implementation"]=="Socks5")
-    import copy
-    for name,port,label in (("BT4G Tor1",9050,"bt4g-route-time"),
-                            ("BT4G Tor2",9052,"bt4g-route-size"),
-                            ("BT4G Tor3",9053,"bt4g-route-size")):
-        existing=proxies.get(name)
-        if existing:
-            if existing["implementation"]!="Socks5" or field_value(existing,"host")!="172.17.0.1" or str(field_value(existing,"port"))!=str(port) or tags[label] not in existing["tags"]:
-                raise RuntimeError("Unexpected existing route proxy configuration: "+name)
-            continue
-        row=copy.deepcopy(schema)
-        row.update(name=name,tags=[],enable=False)
-        set_field(row,"host","172.17.0.1")
-        set_field(row,"port",port)
-        row["id"]=call("/api/v1/indexerproxy","POST",row)["id"]
-        row["enable"]=True
-        row["tags"]=[tags[label]]
-        call(f"/api/v1/indexerproxy/{row['id']}?forceSave=true","PUT",row)
-    for name,row in targets.items():
-        label="bt4g-route-time" if name=="bt4g-time" else "bt4g-route-size"
-        row["tags"]=list(dict.fromkeys([t for t in row["tags"] if t not in {tags.get("tor"),tags["bt4g-route-time"],tags["bt4g-route-size"]}]+[tags[label]]))
-        call(f"/api/v1/indexer/{row['id']}?forceSave=true","PUT",row)
-        print("Configured route group:",name,flush=True)
-    marker.touch(mode=0o600,exist_ok=False)
-
 if __name__=="__main__":
     wait()
-    if "--configure-bt4g-routes" in sys.argv:
-        configure_bt4g_routes()
-        sys.exit(0)
     if "--setup" in sys.argv:
         setup()
     verify("--live" in sys.argv)

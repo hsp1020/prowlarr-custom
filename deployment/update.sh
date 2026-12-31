@@ -119,16 +119,9 @@ docker run -d --name prowlarr --restart unless-stopped --network traefik_default
   -e TZ=Asia/Seoul -v "$CONFIG:/config" "$image" >/dev/null
 docker network connect bridge prowlarr
 if [[ "$first" == true ]]; then
-  # Validate Tor only when bootstrapping the initial indexer configuration.
-  docker exec prowlarr bash -c 'timeout 5 bash -c "exec 3<>/dev/tcp/172.17.0.1/9050"'
   python3 deployment/configure.py --setup --live
 else
   python3 deployment/configure.py
-fi
-# One-time route-group setup after the new image is available.
-if [[ ! -e "$ROOT/bt4g-route-groups-v1" ]]; then
-  bash deployment/tor-route-setup.sh
-  python3 deployment/configure.py --configure-bt4g-routes
 fi
 printf '%s\n' "$definitions_hash" > "$ROOT/definitions-sha"
 trap - ERR

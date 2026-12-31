@@ -259,19 +259,22 @@ def main():
                 try:
                     tt=add(base,schema,"bt4g-time",url,name="bt4g-time-route-fixture")
                     ss=add(base,schema,"bt4g-size",url,name="bt4g-size-route-fixture")
-                    tags={name:req(base,"/api/v1/tag","POST",{"label":name})["id"] for name in ("bt4g-route-time", "bt4g-route-size")}
                     proxy_schema=next(x for x in req(base,"/api/v1/indexerproxy/schema") if x["implementation"]=="Socks5")
-                    for p,name,label in zip(proxies,("BT4G Tor1","BT4G Tor2","BT4G Tor3"),("bt4g-route-time","bt4g-route-size","bt4g-route-size")):
+                    proxy_ids=[]
+                    for p,n in zip(proxies,("Fixture route A","Fixture route B","Fixture route C")):
                         row=json.loads(json.dumps(proxy_schema))
-                        row.update(name=name,enable=False,tags=[])
+                        row.update(name=n,enable=False,tags=[])
                         set_field(row,"host","127.0.0.1");set_field(row,"port",p.server_address[1])
-                        row["id"]=req(base,"/api/v1/indexerproxy","POST",row)["id"]
-                        row.update(enable=True,tags=[tags[label]])
-                        req(base,f"/api/v1/indexerproxy/{row['id']}?forceSave=true","PUT",row)
-                    for i,label in ((tt,"bt4g-route-time"),(ss,"bt4g-route-size")):
+                        proxy_ids.append(req(base,"/api/v1/indexerproxy","POST",row)["id"])
+                    for i,order in ((tt,[0,proxy_ids[0]]),(ss,proxy_ids[1:])):
                         row=req(base,f"/api/v1/indexer/{i}")
-                        row["tags"]=[tags[label]]
+                        assert next(f["value"] for f in row["fields"] if f["name"]=="customConnectionRotation") is False
+                        set_field(row,"customConnectionRotation",True)
+                        for n,rid in enumerate(order,1):set_field(row,f"customConnectionRoute{n}",rid)
                         req(base,f"/api/v1/indexer/{i}?forceSave=true","PUT",row)
+                        saved=req(base,f"/api/v1/indexer/{i}")
+                        assert next(f["value"] for f in saved["fields"] if f["name"]=="customConnectionRotation") is True
+                        assert [next(f["value"] for f in saved["fields"] if f["name"]==f"customConnectionRoute{n}") for n in range(1,len(order)+1)]==order
                     with cf.ThreadPoolExecutor(max_workers=6) as pool:
                         assert all(len(entries(f))==1 for f in pool.map(lambda n:lookup(tt,f"route-time-{n}"),range(6)))
                         assert all(len(entries(f))==1 for f in pool.map(lambda n:lookup(ss,f"route-size-{n}"),range(6)))
@@ -279,18 +282,34 @@ def main():
                     with lock:
                         observed=[q for _,_,q in requests_seen if (q.get("q") or [""])[0].startswith("route-")]
                     assert len(observed)==12,len(observed)
+                    # Unrelated Cardigann indexer, no BT4G name or RSS URL checks.
+                    other=req(base,f"/api/v1/indexer/{ids['personal-stremthru']}")
+                    set_field(other,"customConnectionRotation",True)
+                    set_field(other,"customConnectionRoute1",0)
+                    set_field(other,"customConnectionRoute2",proxy_ids[0])
+                    req(base,f"/api/v1/indexer/{other['id']}?forceSave=true","PUT",other)
+                    other_hits=proxies[0].hits
+                    assert len(entries(lookup(other["id"],"non-bt4g-first")))==1
+                    assert len(entries(lookup(other["id"],"non-bt4g-second")))==1
+                    assert proxies[0].hits==other_hits+1,proxies[0].hits
+                    # Disable again: the stock path must no longer use rotation.
+                    other=req(base,f"/api/v1/indexer/{other['id']}")
+                    set_field(other,"customConnectionRotation",False)
+                    req(base,f"/api/v1/indexer/{other['id']}?forceSave=true","PUT",other)
+                    assert len(entries(lookup(other["id"],"non-bt4g-off")))==1
+                    assert proxies[0].hits==other_hits+1
                     # First route is direct; a no-header 429 must stick to the
                     # failing path for the next user-initiated request.
                     limited_lookup(tt,"rate-local-route")
                     assert len(entries(lookup(tt,"route-recovered")))==1
-                    assert proxies[0].hits==3,proxies[0].hits
+                    assert proxies[0].hits==other_hits+1,proxies[0].hits
                     assert len(entries(lookup(tt,"route-next")))==1
-                    assert proxies[0].hits==4,proxies[0].hits
+                    assert proxies[0].hits==other_hits+2,proxies[0].hits
                     limited_lookup(tt,"rate-provider-route")
                     before=len(requests_seen)
                     limited_lookup(ss,"route-blocked-other")
                     assert len(requests_seen)==before,"explicit provider wait was bypassed"
-                    print("BT4G routing groups: direct/Tor1 and Tor2/Tor3, exact counts, shared provider wait: OK",flush=True)
+                    print("Generic indexer routes: persisted UI fields, exact counts, shared provider wait: OK",flush=True)
                 finally:
                     for proxy in proxies: proxy.shutdown();proxy.server_close()
             except BaseException:

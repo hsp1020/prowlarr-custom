@@ -33,19 +33,21 @@ Run `sudo /bin/bash /home/ubuntu/prowlarr-custom/deployment/install.sh` from
 the checked-out repository only once the matching verified release exists.
 The installer keeps runtime configuration on the VPS, not in Git. Only first
 installation verifies all five initial indexer registrations, live searches
-(except temporary 52BT 403/429), and the existing Tor connection. Subsequent
+(except temporary 52BT 403/429). Subsequent
 updates verify startup and the local authenticated API only; user-managed
 indexers, enable state, and proxy tags are not deployment prerequisites. Jackett is intentionally not stopped.
 The Torrentzota watcher accepts only a valid HTTPS Torrentzota host, tests the
 new settings, and restores the previous settings if replacement fails.
 
-## BT4G route groups
+## Optional indexer connection rotation
 
-BT4G-Time alternates its normal direct route with the configured Tor1 SOCKS
-listener. BT4G-Size alternates the two internal SOCKS listeners Tor2/Tor3.
-The one-time VPS setup keeps the original 9050 listener and adds private
-9052/9053 listeners to the existing Tor daemon; distinct exit IPs are not
-guaranteed or forced. No queries are multiplied or automatically retried,
-rate-limited routes do not switch to another route, and explicit provider
-Retry-After is shared by the two groups. Other indexers and later manual
-configuration changes remain untouched.
+For a public indexer, open its existing edit form and enable Connection rotation.
+Choose at least two distinct routes in the numbered Connection route dropdowns.
+Direct and existing HTTP/SOCKS proxy entries are available; unused slots are ignored.
+The selected ordered proxy IDs are stored in the existing Config table, without a
+schema migration. All indexers default to disabled; no preset or migration is applied.
+Existing proxy definitions, listeners and normal tag-based behavior are untouched.
+When rotation is enabled, normal public search requests use the chosen routes in
+order, without adding requests. Retries retain their selected route and provider
+rate-limit waits remain binding. Authenticated/private indexers and tagged
+FlareSolverr configurations retain normal behavior; Direct requires no global proxy.
