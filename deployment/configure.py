@@ -38,6 +38,32 @@ def set_field(resource, name, value):
 def field_value(resource, name):
     return next((f.get("value") for f in resource.get("fields", []) if f.get("name")==name), None)
 
+def refreshed_52bt_base(row):
+    """Use Jackett's published address only if Prowlarr's default is retired.
+
+    Keep the official Prowlarr definition and its automatic updates intact.
+    This is an address migration, not fallback on a search/rate-limit error.
+    """
+    current=field_value(row,"baseUrl") or next(iter(row.get("indexerUrls") or []),None)
+    if not current:
+        return None
+    url="https://raw.githubusercontent.com/Jackett/Jackett/master/src/Jackett.Common/Definitions/52bt.yml"
+    try:
+        with urllib.request.urlopen(url,timeout=10) as response:
+            text=response.read(128*1024).decode("utf-8")
+        def section(name):
+            block=re.search(r"(?ms)^"+name+r":[ \t]*\n(.*?)(?=^[^ \t#\r\n]|\Z)",text)
+            if not block:
+                return []
+            return re.findall(r"(?m)^[ \t]*-[ \t]+(https://[a-z0-9-]+\.52907[56]\.xyz/)[ \t]*(?:#.*)?$",block[1])
+        published=section("links")
+        retired=section("legacylinks")
+        if current in retired and current not in published and published:
+            return published[0]
+    except (OSError,UnicodeError,ValueError) as exc:
+        print("52BT published address check unavailable:",type(exc).__name__,flush=True)
+    return None
+
 def setup():
     host = call("/api/v1/config/host")
     if not host.get("username"):
@@ -87,6 +113,11 @@ def setup():
                    tags=[tor_id] if definition=="bt4g-size" else [])
         set_field(row,"baseSettings.queryTimeout",20)
         set_field(row,"torrentBaseSettings.preferMagnetUrl",True)
+        if definition=="52bt":
+            updated=refreshed_52bt_base(row)
+            if updated:
+                set_field(row,"baseUrl",updated)
+                print("52BT official retired address replaced:",updated,flush=True)
         # Keep user's current Torrentzota host when upgrading from Jackett.
         if definition=="personal-torrentzota":
             old=Path("/home/ubuntu/jackett/config/Jackett/Indexers/torrentzota.json")
