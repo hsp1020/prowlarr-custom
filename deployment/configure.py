@@ -121,14 +121,6 @@ def verify(live=False):
     if not isinstance(definitions,list):
         raise RuntimeError("Invalid Prowlarr indexer API response")
     if not live:
-        # One-time owner-requested display name edit, removed after deployment.
-        changes={"bt4g-time":("BT4G-Time","BT4G1"),"bt4g-size":("BT4G-Size","BT4G2")}
-        for row in definitions:
-            names=changes.get(row.get("definitionName"))
-            if names and row.get("name")==names[0]:
-                row["name"]=names[1]
-                call(f"/api/v1/indexer/{row['id']}?forceSave=true","PUT",row)
-                print("Renamed indexer:",names[0],"->",names[1],flush=True)
         # After initial bootstrap, indexer selection and tags belong to the user.
         # Routine deployment only checks that the local authenticated API works.
         print("Prowlarr API OK; existing indexer configuration preserved",flush=True)
