@@ -9,6 +9,11 @@ already-available public magnet URLs without exposing private links.
 For 3.2.1.5871 the build also replaces YamlDotNet 18.1.1 with fixed 18.1.2
 (GHSA-r5w3-c3gf-w53h). All changes remain under patches/.
 
+Indexer failure counts no longer create or escalate a local DisabledTill.
+Explicit positive provider Retry-After and configured query/grab-limit waits
+are preserved without escalating on duplicate failures. A 429 without a
+provider wait is returned to the caller without scheduling an automatic retry.
+
 The workflow checks stable releases every 30 minutes; only changes to the
 release or build fingerprint generate a new image. It runs a real isolated
 Prowlarr process against synthetic HTTP fixtures and checks the ARM64 image

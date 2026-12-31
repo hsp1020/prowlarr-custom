@@ -31,6 +31,14 @@ class Fixture(BaseHTTPRequestHandler):
         query = urllib.parse.parse_qs(path.query)
         with lock:
             requests_seen.append((time.monotonic(), path.path, query))
+        token = (query.get("q") or [""])[0]
+        if token.startswith("rate-local-") or token.startswith("rate-provider-"):
+            self.send_response(429)
+            if token.startswith("rate-provider-"):
+                self.send_header("Retry-After", "120")
+            self.end_headers()
+            self.wfile.write(b"synthetic rate limit")
+            return
         body = f"""<rss version="2.0"><channel><title>Fixture</title><item><title>Ubuntu 24.04 ISO</title><guid>http://127.0.0.1:{self.server.server_port}/detail</guid><link>{MAGNET}</link><description><![CDATA[<br>1 GB<br>]]></description><pubDate>Wed, 30 Dec 2026 12:00:00 +0000</pubDate></item></channel></rss>"""
         if path.path == "/v0/torznab/api":
             body = f"""<rss version="2.0"><channel><title>Fixture</title><item><title>Fixture.S02E11</title><guid>{HASH}</guid><link>{MAGNET}</link><category>TV</category><enclosure length="12345678" url="{MAGNET}"/><pubDate>Wed, 30 Dec 2026 12:00:00 +0000</pubDate></item></channel></rss>"""
@@ -170,6 +178,27 @@ def main():
                 assert len(stamps)>=2 and max(stamps)-min(stamps)<2.0, stamps
                 print(f"Official 52BT definition, two parallel searches with zero local delay: {elapsed:.3f}s",flush=True)
                 print("Custom definitions, default delay, direct public magnet, IMDb and HTML download: OK", flush=True)
+                # 429 without a provider Retry-After must not create a local
+                # disabled state; explicit Retry-After remains enforced.
+                from datetime import datetime, timezone
+                def limited_lookup(i, q):
+                    try:
+                        assert not entries(lookup(i, q)), "429 must never produce results"
+                    except RuntimeError as exc:
+                        assert re.search(r": (429|503|500):", str(exc)), str(exc)
+                with cf.ThreadPoolExecutor(max_workers=6) as pool:
+                    list(pool.map(lambda n: limited_lookup(ids["bt4g-time"], f"rate-local-{n}"), range(6)))
+                status_rows=req(base, "/api/v1/indexerstatus")
+                local=next((x for x in status_rows if x.get("indexerId")==ids["bt4g-time"]),{})
+                assert not local.get("disabledTill"), local
+                assert len(entries(lookup(ids["bt4g-time"], "recovered"))) == 1
+                with cf.ThreadPoolExecutor(max_workers=6) as pool:
+                    list(pool.map(lambda n: limited_lookup(ids["bt4g-size"], f"rate-provider-{n}"), range(6)))
+                status_rows=req(base, "/api/v1/indexerstatus")
+                provider=next(x for x in status_rows if x.get("indexerId")==ids["bt4g-size"])
+                remaining=(datetime.fromisoformat(provider["disabledTill"].replace("Z","+00:00"))-datetime.now(timezone.utc)).total_seconds()
+                assert 100 <= remaining <= 125, (remaining,provider)
+                print("Local auto-disable off; provider Retry-After preserved without escalation: OK", flush=True)
             except BaseException:
                 print(log.read_text()[-3500:], file=sys.stderr)
                 raise

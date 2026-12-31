@@ -56,3 +56,61 @@ if 'Include="YamlDotNet" Version="18.1.1"' in core_project.read_text():
     replace("src/NzbDrone.Core/Prowlarr.Core.csproj",
             'Include="YamlDotNet" Version="18.1.1"',
             'Include="YamlDotNet" Version="18.1.2"')
+
+# No artificial indexer disable/escalation on local failures. A positive
+# explicit wait (provider Retry-After or configured query/grab quota) remains
+# binding. Record the failure without turning concurrent requests into
+# progressively longer local backoffs.
+replace("src/NzbDrone.Core/Indexers/IndexerStatusService.cs",
+        "using NzbDrone.Core.ThingiProvider.Status;",
+        "using NzbDrone.Core.ThingiProvider.Status;\nusing NzbDrone.Core.ThingiProvider.Events;")
+replace("src/NzbDrone.Core/Indexers/IndexerStatusService.cs",
+        "        public ReleaseInfo GetLastRssSyncReleaseInfo(int indexerId)",
+        """        public override void RecordFailure(int providerId, TimeSpan minimumBackOff = default(TimeSpan))
+        {
+            if (providerId <= 0)
+            {
+                return;
+            }
+
+            lock (_syncRoot)
+            {
+                var status = GetProviderStatus(providerId);
+                var now = DateTime.UtcNow;
+                status.InitialFailure = status.EscalationLevel == 0 ? now : status.InitialFailure ?? now;
+                status.MostRecentFailure = now;
+                status.EscalationLevel = 1;
+
+                // Preserve an existing explicit wait. Never invent or
+                // escalate a cooldown based only on local failure counts.
+                if (status.DisabledTill <= now)
+                {
+                    status.DisabledTill = null;
+                }
+
+                if (minimumBackOff > TimeSpan.Zero)
+                {
+                    var until = now + minimumBackOff;
+                    if (!status.DisabledTill.HasValue || status.DisabledTill.Value < until)
+                    {
+                        status.DisabledTill = until;
+                    }
+                }
+
+                _providerStatusRepository.Upsert(status);
+                _eventAggregator.PublishEvent(new ProviderStatusChangedEvent<IIndexer>(providerId, status));
+            }
+        }
+
+        public override void RecordConnectionFailure(int providerId)
+        {
+            RecordFailure(providerId);
+        }
+
+        public ReleaseInfo GetLastRssSyncReleaseInfo(int indexerId)""")
+replace("src/NzbDrone.Core/Indexers/HttpIndexerBase.cs",
+        "var retryTime = ex.RetryAfter != TimeSpan.Zero ? ex.RetryAfter : minimumBackoff;",
+        "var retryTime = ex.RetryAfter > TimeSpan.Zero ? ex.RetryAfter : TimeSpan.Zero;")
+replace("src/NzbDrone.Core/Indexers/HttpIndexerBase.cs",
+        '_logger.Warn(ex, "Request Limit reached for {0}. Disabled for {1}", this, retryTime);',
+        '_logger.Warn(ex, "Request Limit reached for {0}. Provider retry wait: {1}", this, retryTime);')
